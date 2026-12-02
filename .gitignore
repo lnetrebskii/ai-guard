@@ -1,3 +1,5 @@
 /.legacy/
 /profiles/
+/build/
+/dist/
 __pycache__/

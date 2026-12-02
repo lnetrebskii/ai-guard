@@ -78,14 +78,18 @@ def reset(config, artifacts, *, keep_machine_id):
     return report_path, report
 
 
+def reset_local(*, keep_machine_id):
+    home = Path.home()
+    artifacts = home / ".ai-guard" / "device-id-resets"
+    artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (artifacts / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return reset(home / ".claude.json", artifacts, keep_machine_id=keep_machine_id)
+
+
 def run_reset(*, keep_machine_id):
-    artifacts = Path.home() / ".ai-guard" / "device-id-resets"
-    config = Path.home() / ".claude.json"
     try:
-        artifacts.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with (artifacts / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            report_path, report = reset(config, artifacts, keep_machine_id=keep_machine_id)
+        report_path, report = reset_local(keep_machine_id=keep_machine_id)
     except KeyboardInterrupt:
         return 130
     except OSError as error:
