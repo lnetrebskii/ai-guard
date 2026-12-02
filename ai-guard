@@ -131,7 +131,14 @@ def main():
     browser = commands.add_parser("browser", help="создать или открыть профиль")
     browser.add_argument("url", nargs="?", type=web_url, help="сайт для открытия")
     commands.add_parser("doctor", help="проверить Chrome, профиль, язык и часовой пояс")
+    reset = commands.add_parser("reset-device-id", help="сбросить ID Claude Code и сохранить отчёт")
+    reset.add_argument("--keep-machine-id", action="store_true", help="оставить machineID в конфиге")
     args = parser.parse_args()
+
+    if args.command == "reset-device-id":
+        from device_id import run_reset
+
+        return run_reset(keep_machine_id=args.keep_machine_id)
 
     from playwright.sync_api import Error
 
