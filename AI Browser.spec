@@ -1,6 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+from pathlib import Path
+
+
+version = (Path(SPECPATH) / "VERSION").read_text(encoding="utf-8").strip()
 
 
 analysis = Analysis(["mac_app.py"])
@@ -18,8 +22,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleDisplayName": "AI Browser",
         "CFBundleName": "AI Browser",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": os.getenv("AI_GUARD_BUILD_NUMBER", "1"),
         "LSMinimumSystemVersion": "14.0",
         "CFBundleURLTypes": [{
             "CFBundleURLName": "Web links",

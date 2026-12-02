@@ -1,48 +1,35 @@
-# ai-guard
+# AI Browser для macOS
 
-## AI Browser для macOS
+AI Browser запускает установленный Google Chrome в отдельном постоянном профиле. Часовой пояс определяется по внешнему IP. При первом запуске приложение предложит установить Chrome, если его ещё нет.
 
-Распакуйте архив для своей архитектуры и перенесите `AI Browser.app` в «Программы». Приложение включает Python и Playwright. Оно использует установленный Google Chrome и при первом запуске поможет скачать его, если нужно.
+## Установить и запустить
 
-Открывайте AI Browser из Finder или Dock. Первый запуск покажет независимую страницу проверки IP и часового пояса. Профиль хранится в `~/Library/Application Support/ai-guard/chrome/`, поэтому обновление приложения сохраняет сессии. В меню приложения можно ещё раз открыть окно проверки или настроить обработку ссылок.
-
-Чтобы открывать ссылки из других приложений через AI Browser, выберите его в «Системные настройки → Рабочий стол и Dock → Браузер по умолчанию». Пока открыта сессия AI Browser, ссылки открываются в её новых вкладках. При закрытой сессии AI Browser передаёт их обычному Google Chrome.
-
-## CLI
-
-Запуск из исходников требует `uv`. В установленной сборке те же команды доступны через `/Applications/AI Browser.app/Contents/MacOS/ai-guard`.
+Для macOS 14+ на Apple Silicon. Команда скачает последний релиз, проверит архив и подпись, установит приложение в `~/Applications` и откроет его. Python и `uv` для установки не нужны.
 
 ```sh
-./ai-guard browser
-./ai-guard browser https://example.com
-./ai-guard doctor
+curl -fsSL https://raw.githubusercontent.com/lnetrebskii/ai-guard/main/install.sh | /bin/sh
 ```
 
-Приложение и CLI используют один профиль. Перед запуском `ai-guard browser` закройте окно, если оно уже открыто через приложение. `doctor` можно запускать с открытой рабочей сессией.
+Или скачайте ZIP со страницы [релизов](https://github.com/lnetrebskii/ai-guard/releases). После установки AI Browser можно открывать из Finder или Dock. Профиль и сессии хранятся в `~/Library/Application Support/ai-guard/chrome/`. Для системных ссылок выберите AI Browser в настройках macOS как браузер по умолчанию.
 
-Язык страниц — `en-US`, начальный размер окна — 1512×982. При каждом запуске `ai-guard` узнаёт внешний IP через ipify или резервный сервис и запрашивает для этого IP часовой пояс у GeoJS. Chrome получает эту зону на время сессии. После смены сети или VPN перезапустите браузер. Если зону определить не удалось, команда сообщит об ошибке. Chrome использует сетевые настройки системы.
-
-`doctor` проверяет доступ к папке профиля, показывает внешний IP и определённую по нему зону, затем запускает Chrome без окна во временном профиле. На пустой странице он сверяет фактический язык и часовой пояс. Рабочую сессию можно оставить открытой. Если проверка не прошла, команда объясняет причину и возвращает код `1`.
-
-## Сброс ID Claude Code
-
-Перед сбросом закройте Claude Code, чтобы он не перезаписал конфиг. Команда удаляет поля `userID` и `machineID` из `~/.claude.json`. С флагом `--keep-machine-id` она удаляет только `userID`.
+## Диагностика
 
 ```sh
-./ai-guard reset-device-id
-./ai-guard reset-device-id --keep-machine-id
+"$HOME/Applications/AI Browser.app/Contents/MacOS/ai-guard" doctor
 ```
 
-Каждый вызов сохраняет `report.json` в отдельной папке `~/.ai-guard/device-id-resets/`. В отчёте указаны время в UTC, результат, путь к конфигу, имена удалённых полей и имя резервной копии, если она создана. При изменении конфига рядом сохраняется его исходная копия `claude-config.backup.json` с доступом только для владельца. Значения ID в отчёт не записываются.
+Команда сверяет IP, часовой пояс и язык в отдельном временном профиле Chrome. Для ручного сброса ID Claude Code используйте `reset-device-id` с тем же исполняемым файлом. С флагом `--keep-machine-id` сохраняется `machineID`. Бэкапы и отчёты находятся в `~/.ai-guard/device-id-resets/`.
 
-## Сборка
+## Сборка и выпуск
 
-На macOS с `uv` и инструментами Xcode выполните `./build-macos.sh`. Архив появится в `dist/<архитектура>/`. Обычная сборка подписана ad hoc для локальной проверки. Для распространения задайте `AI_GUARD_SIGNING_IDENTITY` с именем сертификата Developer ID Application и `AI_GUARD_NOTARY_PROFILE` с именем настроенного профиля `notarytool` в Keychain.
+Каждый push в `main` запускает тесты и [сборку macOS](https://github.com/lnetrebskii/ai-guard/actions/workflows/build-macos.yml). Архив CI доступен в результатах запуска. Пользовательские релизы публикуются отдельно из локальной сборки.
 
-Проверка с установленным Chrome запускает два сеанса в одном временном профиле и проверяет открытие ссылок, часовой пояс и сохранение cookie на локальном тестовом сервере.
+Для нового релиза обновите `VERSION` в `main` и запустите `./build-macos.sh` на macOS с `uv` и инструментами Xcode. Версия берётся из `VERSION`, а архив появляется в `dist/<архитектура>/`. Для подписи из Keychain задайте `AI_GUARD_SIGNING_IDENTITY`. Для нотарификации можно также задать `AI_GUARD_NOTARY_PROFILE`.
+
+Создайте GitHub Release с тегом `v<версия>` на коммите `main`. Приложите локально подписанный `AI-Browser-macOS-arm64.zip` и его контрольную сумму.
 
 ```sh
-AI_GUARD_RUN_CHROME_TESTS=1 uv run --no-project --python 3.13 \
-  --with 'playwright>=1.51,<2' --with pyobjc-framework-Cocoa \
-  python -m unittest discover -s tests -v
+shasum -a 256 AI-Browser-macOS-arm64.zip > AI-Browser-macOS-arm64.zip.sha256
+gh release create "v$(cat VERSION)" --target main --latest --generate-notes \
+  AI-Browser-macOS-arm64.zip AI-Browser-macOS-arm64.zip.sha256
 ```
