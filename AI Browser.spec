@@ -7,7 +7,10 @@ from pathlib import Path
 version = (Path(SPECPATH) / "VERSION").read_text(encoding="utf-8").strip()
 
 
-analysis = Analysis(["mac_app.py"])
+analysis = Analysis(
+    ["mac_app.py"],
+    datas=[(f"extension/{name}", "extension") for name in ("manifest.json", "rules.json", "worker.js")],
+)
 archive = PYZ(analysis.pure)
 executable = EXE(
     archive, analysis.scripts, [], exclude_binaries=True,

@@ -1,42 +1,17 @@
 import asyncio
-import os
-from pathlib import Path
-import subprocess
 import threading
 
-from playwright.async_api import Error, async_playwright
-
-from chrome_profile import PROFILE, chrome_options, lock_profile
+from chrome_profile import PROFILE, lock_profile, start_direct_chrome
+from ip_guard import enabled as ip_guard_enabled, load_guard
 from ip_location import ip_location
-
-
-def chrome_pid(executable):
-    # Find our Chrome under Playwright's driver, even if regular Chrome is also running.
-    try:
-        rows = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,comm="], text=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    processes = {}
-    for row in rows.splitlines():
-        columns = row.split(maxsplit=2)
-        if len(columns) == 3:
-            pid, parent, command = columns
-            processes[int(pid)] = (int(parent), command)
-    for pid, (parent, command) in processes.items():
-        if Path(command).name != Path(executable).name:
-            continue
-        while parent in processes and parent > 1:
-            if parent == os.getpid():
-                return pid
-            parent = processes[parent][0]
-    return None
+from native_guard import EXTENSION_DIRECTORY, STATUS, extension_connected, extension_installed, register_app_host, stage_extension
 
 
 class BrowserSession:
-    def __init__(self, executable, notify):
+    def __init__(self, executable, notify, *, loop=None):
         self.executable = executable
         self.notify = notify
-        self.loop = asyncio.new_event_loop()
+        self.loop = loop or asyncio.new_event_loop()
         self.commands = asyncio.Queue()
         self.closing = threading.Event()
 
@@ -58,78 +33,99 @@ class BrowserSession:
                 self.loop.run_until_complete(self.serve())
         except OSError as error:
             self.notify("error", str(error))
-        except Error:
-            self.notify("error", "Chrome не удалось запустить. Обновите Google Chrome и попробуйте снова.")
         finally:
             self.closing.set()
             self.loop.run_until_complete(self.loop.shutdown_asyncgens())
+            self.loop.run_until_complete(self.loop.shutdown_default_executor())
             while not self.commands.empty():
                 command, url = self.commands.get_nowait()
-                if command == "open":
+                if command == "open" and not ip_guard_enabled():
                     self.notify("fallback", url)
             self.loop.close()
             self.notify("closed", None)
 
     async def serve(self):
-        address, timezone = ip_location()
-        async with async_playwright() as playwright:
-            context = await playwright.chromium.launch_persistent_context(
-                PROFILE, **chrome_options(timezone, headless=False, executable=self.executable),
-            )
-            navigations = set()
+        guard = load_guard()
+        address, timezone = await asyncio.to_thread(ip_location)
+        if guard:
+            if not extension_installed():
+                raise OSError("Установите расширение через меню AI Browser → «Установить расширение защиты…».")
+            guard.require(address)
+        register_app_host()
+        if EXTENSION_DIRECTORY.is_dir():
+            stage_extension()
+        STATUS.unlink(missing_ok=True)
+        await self.serve_direct(address, timezone, bool(guard))
 
-            def stop(*_):
-                self.closing.set()
-                self.commands.put_nowait(("quit", None))
-
-            def on_page_close(*_):
-                if not context.pages:
-                    stop()
-
-            def watch(page):
-                page.on("close", on_page_close)
-
-            context.on("close", stop)
-            context.on("page", watch)
-            for page in context.pages:
-                watch(page)
-            self.notify("ready", (chrome_pid(self.executable), address, timezone))
-
-            try:
-                while True:
-                    command, url = await self.commands.get()
-                    if command == "quit":
+    async def serve_direct(self, address, timezone, guarded):
+        initial_url = None
+        if not guarded and not self.commands.empty():
+            action, url = self.commands.get_nowait()
+            if action == "quit":
+                return
+            if action in ("open", "verify"):
+                initial_url = url
+        process = await start_direct_chrome(self.executable, PROFILE, timezone, initial_url)
+        exited = asyncio.create_task(process.wait())
+        command = asyncio.create_task(self.commands.get())
+        url_launches = set()
+        try:
+            if guarded:
+                for _ in range(40):
+                    if extension_connected(active=True):
+                        break
+                    if exited.done() or self.closing.is_set():
+                        raise OSError("Chrome закрылся до подключения расширения защиты.")
+                    await asyncio.sleep(0.25)
+                else:
+                    raise OSError("Расширение не подключилось. Проверьте его в chrome://extensions.")
+            self.notify("ready", (process.pid, address, timezone, guarded))
+            while True:
+                completed, _ = await asyncio.wait((exited, command), timeout=1 if guarded else None,
+                                                  return_when=asyncio.FIRST_COMPLETED)
+                if not completed and not extension_connected(active=True):
+                    raise OSError("Связь с расширением защиты потеряна. Chrome остановлен.")
+                if command.done():
+                    action, url = command.result()
+                    if action == "quit":
                         self.closing.set()
                         break
-                    if self.closing.is_set():
-                        if command == "open":
-                            self.notify("fallback", url)
-                        continue
-                    try:
-                        if command in ("open", "verify"):
-                            pages = context.pages
-                            page = pages[0] if command == "verify" and len(pages) == 1 and pages[0].url == "about:blank" else await context.new_page()
-                            task = asyncio.create_task(self.navigate(page, url))
-                            navigations.add(task)
-                            task.add_done_callback(navigations.discard)
+                    if action in ("open", "verify"):
+                        if exited.done():
+                            if action == "open":
+                                self.notify("fallback", url)
                         else:
-                            pages = context.pages
-                            page = pages[-1] if pages else await context.new_page()
-                        await page.bring_to_front()
-                    except Error:
-                        if self.closing.is_set() and command == "open":
-                            self.notify("fallback", url)
-                        elif not self.closing.is_set():
-                            self.notify("navigation-error", None)
-            finally:
-                for task in navigations:
-                    task.cancel()
-                await asyncio.gather(*navigations, return_exceptions=True)
-                await context.close()
+                            task = asyncio.create_task(self.open_direct_url(timezone, url))
+                            url_launches.add(task)
+                            task.add_done_callback(url_launches.discard)
+                    command = asyncio.create_task(self.commands.get())
+                if exited.done():
+                    if exited.result() != 0:
+                        raise OSError("Chrome завершился с ошибкой. Закройте экземпляр с этим профилем и попробуйте снова.")
+                    break
+        finally:
+            self.closing.set()
+            command.cancel()
+            if process.returncode is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+            try:
+                await asyncio.wait_for(asyncio.shield(exited), timeout=10)
+            except asyncio.TimeoutError:
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                await exited
+            await asyncio.gather(command, *url_launches, return_exceptions=True)
 
-    async def navigate(self, page, url):
+    async def open_direct_url(self, timezone, url):
         try:
-            await page.goto(url, wait_until="commit", timeout=20_000)
-        except Error:
-            if not page.is_closed():
+            process = await start_direct_chrome(self.executable, PROFILE, timezone, url)
+            if await process.wait():
                 self.notify("navigation-error", None)
+        except OSError:
+            self.notify("navigation-error", None)

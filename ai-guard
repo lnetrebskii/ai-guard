@@ -1,11 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["playwright>=1.51,<2"]
+# dependencies = []
 # ///
 
 from guard_cli import main
+from native_guard import ORIGIN, main as native_host_main
+import sys
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == [ORIGIN]:
+        raise SystemExit(native_host_main())
     raise SystemExit(main())

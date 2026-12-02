@@ -14,16 +14,12 @@ fi
 
 uv run --no-project --python 3.13 \
     --with 'pyinstaller==6.22.3' \
-    --with 'playwright>=1.51,<2' \
     --with 'pyobjc-framework-Cocoa' \
     pyinstaller --noconfirm --distpath "$output" 'AI Browser.spec'
 
 app="$output/AI Browser.app"
 zip="$output/AI-Browser-macOS-$architecture.zip"
 if [ -n "$identity" ]; then
-    driver="$app/Contents/Frameworks/playwright/driver/node"
-    /usr/bin/codesign --force --options runtime --timestamp --sign "$identity" \
-        --entitlements driver-entitlements.plist "$driver"
     /usr/bin/codesign --force --options runtime --timestamp --sign "$identity" "$app"
 fi
 /usr/bin/codesign --verify --deep --strict "$app"

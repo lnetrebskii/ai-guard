@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "AI Browser — защита по IP",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0DBi0mm+KIi7uQwiacVndXy/C1M35u3Iq/Ux1vG2Rn63XFUDk9KkaKeuW2T+NWJHBWWwSYwPi4QLdqdVeE4y6etGpBQGIxvnHfRlQfm7V3+ogrKbwxvrq5t+ZOsr9BzM6d6HpeXYUbeTWZV9mC/E0ROOBej5Ztmo30Hxcm7I0lh/cGVbeyaDBRLMrGrlK4bcps/1aVLWJbgW/W5gvSjR0uyjU1k/uumpJPmD+7sXKL8yxONZ+UJdLUo0pq7eW32FgW0/uaSyBy64Viy4SpFxaAnsbwGUIeERqpKpM7E5ckX1Eb2yhSAE+TMI6VaVAVfrQjwp7HXgkvGpVNMTkh1DPQIDAQAB",
+  "description": "Блокирует веб-запросы, пока AI Browser не подтвердит сетевое подключение.",
+  "permissions": ["alarms", "declarativeNetRequest", "nativeMessaging"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {"service_worker": "worker.js"},
+  "declarative_net_request": {
+    "rule_resources": [{"id": "guard", "enabled": true, "path": "rules.json"}]
+  }
+}

@@ -1,86 +1,123 @@
-import os
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
 
-import browser_session
+from guard_cli import browser_diagnostics
+import native_guard
 
 
 @unittest.skipUnless(os.getenv("AI_GUARD_RUN_CHROME_TESTS") == "1", "requires installed Chrome")
 class ChromeIntegrationTests(unittest.TestCase):
-    def test_real_chrome_tab_routing_and_cookie_persistence(self):
+    def test_direct_chrome_uses_ip_timezone(self):
+        language, actual, expected = browser_diagnostics("America/New_York")
+        self.assertEqual(language, "en-US")
+        self.assertEqual(actual, expected)
+
+
+@unittest.skipUnless(os.getenv("AI_GUARD_CHROME_FOR_TESTING"), "requires Chrome for Testing")
+class ExtensionIntegrationTests(unittest.TestCase):
+    def test_native_extension_blocks_and_restores_requests_after_ip_changes(self):
         requests = Queue()
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                url = urlsplit(self.path)
-                if url.path == "/favicon.ico":
-                    self.send_error(404)
-                    return
+                if self.path.startswith("/fixture"):
+                    requests.put(self.path)
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                if url.path == "/first":
-                    self.send_header("Set-Cookie", "ai_guard_fixture=stable; Path=/; Max-Age=600")
                 self.end_headers()
-                if url.path == "/first":
-                    self.wfile.write(b"""<script>
-                      fetch('/timezone?value=' + encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone))
-                    </script>""")
-                else:
-                    requests.put((url, self.headers.get("Cookie")))
 
             def log_message(self, *_):
                 pass
 
-        def headless_options(timezone, **kwargs):
-            kwargs["headless"] = True
-            return options(timezone, **kwargs)
-
-        @contextmanager
-        def chrome_session():
-            events = Queue()
-            executable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-            session = browser_session.BrowserSession(executable, lambda kind, detail: events.put((kind, detail)))
-            session.start()
-            try:
-                kind, detail = events.get(timeout=40)
-                self.assertEqual(kind, "ready", detail)
-                yield session
-            finally:
-                session.send("quit")
-                kind, _ = events.get(timeout=30)
-                self.assertEqual(kind, "closed")
-
-        options = browser_session.chrome_options
-        with TemporaryDirectory(prefix="ai-guard-chrome-test-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-            Thread(target=server.serve_forever, daemon=True).start()
+        with TemporaryDirectory(prefix="ai-guard-extension-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            root = Path(directory)
+            profile = root / "chrome"
+            extension = root / "extension"
+            shutil.copytree(native_guard.BUNDLED_EXTENSION, extension, ignore=shutil.ignore_patterns("_metadata"))
+            status = profile / ".ai-guard-extension.json"
+            address = root / "ip"
+            address.write_text("1.1.1.1")
+            launcher = root / "host"
+            launcher.write_text(
+                f"#!{sys.executable}\n"
+                "from pathlib import Path\n"
+                "import sys\n"
+                f"sys.path.insert(0, {str(native_guard.BUNDLED_EXTENSION.parent)!r})\n"
+                "import ip_guard, native_guard\n"
+                "assert sys.argv[1] == native_guard.ORIGIN, sys.argv[1:]\n"
+                f"ip_guard.SETTINGS = Path({str(root / 'ip-guard.json')!r})\n"
+                "ip_guard.save_settings(['8.8.8.8'])\n"
+                f"native_guard.STATUS = Path({str(status)!r})\n"
+                f"native_guard.public_ip = lambda: Path({str(address)!r}).read_text()\n"
+                "raise SystemExit(native_guard.main())\n",
+            )
+            launcher.chmod(0o700)
+            with patch.object(native_guard, "PROFILE", profile):
+                native_guard.register_host(launcher)
+            page = root / "probe.html"
             url = f"http://127.0.0.1:{server.server_port}"
-            try:
-                with (
-                    patch.object(browser_session, "PROFILE", Path(directory) / "chrome"),
-                    patch.object(browser_session, "ip_location", return_value=("203.0.113.42", "America/New_York")),
-                    patch.object(browser_session, "chrome_options", side_effect=headless_options),
-                ):
-                    with chrome_session() as active:
-                        self.assertTrue(active.send("verify", f"{url}/first"))
-                        observed, cookie = requests.get(timeout=25)
-                        self.assertEqual(observed.path, "/timezone")
-                        self.assertEqual(parse_qs(observed.query)["value"], ["America/New_York"])
-                        self.assertIn("ai_guard_fixture=stable", cookie)
-                        self.assertTrue(active.send("open", f"{url}/login"))
-                        observed, cookie = requests.get(timeout=25)
-                        self.assertEqual(observed.path, "/login")
-                        self.assertIn("ai_guard_fixture=stable", cookie)
-                    with chrome_session() as reopened:
-                        self.assertTrue(reopened.send("open", f"{url}/reopened"))
-                        observed, cookie = requests.get(timeout=25)
-                        self.assertEqual(observed.path, "/reopened")
-                        self.assertIn("ai_guard_fixture=stable", cookie)
-            finally:
-                server.shutdown()
+            page.write_text(
+                "<script>let count=0;setInterval(() => {"
+                f"window.open('{url}/fixture?'+count++, 'fixture');"
+                "},750);</script>",
+            )
+
+            def wait_for_decision(allowed):
+                deadline = monotonic() + 15
+                while monotonic() < deadline:
+                    try:
+                        if json.loads(status.read_text())["allowed"] is allowed:
+                            return
+                    except FileNotFoundError:
+                        pass
+                    sleep(0.1)
+                self.fail(f"Extension did not acknowledge allowed={allowed}")
+
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            with (root / "chrome.log").open("w+") as log:
+                process = subprocess.Popen(
+                    [os.environ["AI_GUARD_CHROME_FOR_TESTING"], f"--user-data-dir={profile}",
+                     "--headless", "--no-first-run", "--disable-popup-blocking", "--enable-logging=stderr",
+                     f"--load-extension={extension}",
+                     page.as_uri()],
+                    stdout=log, stderr=log,
+                )
+                try:
+                    wait_for_decision(False)
+                    with self.assertRaises(Empty):
+                        requests.get(timeout=0.75)
+                    address.write_text("8.8.8.8")
+                    wait_for_decision(True)
+                    self.assertTrue(requests.get(timeout=5).startswith("/fixture"))
+                    address.write_text("1.1.1.1")
+                    wait_for_decision(False)
+                    while not requests.empty():
+                        requests.get_nowait()
+                    with self.assertRaises(Empty):
+                        requests.get(timeout=0.75)
+                    with patch.object(native_guard, "PROFILE", profile):
+                        self.assertTrue(native_guard.extension_installed())
+                except (AssertionError, Empty):
+                    log.seek(0)
+                    print(log.read()[-2500:])
+                    raise
+                finally:
+                    try:
+                        process.terminate()
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                    finally:
+                        server.shutdown()

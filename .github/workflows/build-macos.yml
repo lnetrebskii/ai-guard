@@ -20,7 +20,7 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Test AppKit and build macOS archive
         run: |
-          uv run --no-project --python 3.13 --with 'playwright>=1.51,<2' \
+          uv run --no-project --python 3.13 \
             --with pyobjc-framework-Cocoa python -m unittest discover -s tests -v
           ./build-macos.sh
       - name: Describe archive
