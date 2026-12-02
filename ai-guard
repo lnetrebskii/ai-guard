@@ -1,0 +1,81 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["playwright>=1.51,<2"]
+# ///
+
+import argparse
+import fcntl
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+
+
+PROFILE = Path(__file__).resolve().parent / "profiles" / "chrome"
+LOCALE = "en-US"
+TIMEZONE = "America/New_York"
+WINDOW_SIZE = "1512,982"
+
+
+def web_url(value):
+    try:
+        url = urlsplit(value)
+        if url.scheme in ("http", "https") and url.hostname:
+            return value
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("укажите полный адрес http:// или https://")
+
+
+def open_browser(url):
+    from playwright.sync_api import Error, sync_playwright
+
+    PROFILE.mkdir(parents=True, exist_ok=True)
+    with (PROFILE / ".ai-guard.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Chrome с этим профилем уже открыт.", file=sys.stderr)
+            return 1
+
+        with sync_playwright() as playwright:
+            context = playwright.chromium.launch_persistent_context(
+                PROFILE,
+                channel="chrome",
+                headless=False,
+                chromium_sandbox=True,
+                locale=LOCALE,
+                timezone_id=TIMEZONE,
+                no_viewport=True,
+                args=[f"--window-size={WINDOW_SIZE}"],
+            )
+            with context.expect_event("close", timeout=0):
+                if url:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    try:
+                        page.goto(url, wait_until="commit")
+                    except Error as error:
+                        print(f"Не удалось открыть адрес. {error.message.splitlines()[0]}", file=sys.stderr)
+
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Открыть Chrome с одним постоянным профилем.")
+    parser.add_argument("command", choices=["browser"], help="создать или открыть профиль")
+    parser.add_argument("url", nargs="?", type=web_url, help="сайт для открытия")
+    args = parser.parse_args()
+
+    from playwright.sync_api import Error
+
+    try:
+        return open_browser(args.url)
+    except KeyboardInterrupt:
+        return 130
+    except (Error, OSError) as error:
+        print(f"Не удалось запустить Chrome. {str(error).splitlines()[0]}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
