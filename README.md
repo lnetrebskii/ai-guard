@@ -38,3 +38,11 @@
 ## Сборка
 
 На macOS с `uv` и инструментами Xcode выполните `./build-macos.sh`. Архив появится в `dist/<архитектура>/`. Обычная сборка подписана ad hoc для локальной проверки. Для распространения задайте `AI_GUARD_SIGNING_IDENTITY` с именем сертификата Developer ID Application и `AI_GUARD_NOTARY_PROFILE` с именем настроенного профиля `notarytool` в Keychain.
+
+Проверка с установленным Chrome запускает два сеанса в одном временном профиле и проверяет открытие ссылок, часовой пояс и сохранение cookie на локальном тестовом сервере.
+
+```sh
+AI_GUARD_RUN_CHROME_TESTS=1 uv run --no-project --python 3.13 \
+  --with 'playwright>=1.51,<2' --with pyobjc-framework-Cocoa \
+  python -m unittest discover -s tests -v
+```
