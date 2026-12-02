@@ -12,11 +12,12 @@ import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from ip_location import ip_location
+
 
 PROFILE = Path(__file__).resolve().parent / "profiles" / "chrome"
 LOCK_NAME = ".ai-guard.lock"
 LOCALE = "en-US"
-TIMEZONE = "America/New_York"
 WINDOW_SIZE = "1512,982"
 
 
@@ -30,14 +31,14 @@ def web_url(value):
     raise argparse.ArgumentTypeError("укажите полный адрес http:// или https://")
 
 
-def launch_chrome(playwright, profile, *, headless):
+def launch_chrome(playwright, profile, *, timezone, headless):
     return playwright.chromium.launch_persistent_context(
         profile,
         channel="chrome",
         headless=headless,
         chromium_sandbox=True,
         locale=LOCALE,
-        timezone_id=TIMEZONE,
+        timezone_id=timezone,
         no_viewport=True,
         args=[f"--window-size={WINDOW_SIZE}"],
     )
@@ -54,8 +55,10 @@ def open_browser(url):
             print("Chrome с этим профилем уже открыт.", file=sys.stderr)
             return 1
 
+        address, timezone = ip_location()
+        print(f"Внешний IP: {address}. Часовой пояс: {timezone}", flush=True)
         with sync_playwright() as playwright:
-            context = launch_chrome(playwright, PROFILE, headless=False)
+            context = launch_chrome(playwright, PROFILE, timezone=timezone, headless=False)
             with context.expect_event("close", timeout=0):
                 if url:
                     page = context.pages[0] if context.pages else context.new_page()
@@ -101,12 +104,24 @@ def doctor():
         profile_ok = False
 
     try:
+        address, timezone = ip_location()
+    except OSError as error:
+        print(f"FAIL  Определение часового пояса по IP: {error}")
+        return 1
+    print(f"OK  Внешний IP: {address}. Часовой пояс по IP: {timezone}", flush=True)
+
+    try:
         with TemporaryDirectory(prefix="ai-guard-doctor-") as profile, sync_playwright() as playwright:
-            context = launch_chrome(playwright, profile, headless=True)
+            context = launch_chrome(playwright, profile, timezone=timezone, headless=True)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
-                language, timezone = page.evaluate(
-                    "() => [navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone]"
+                language, browser_zone, expected_zone = page.evaluate(
+                    """timezone => [
+                        navigator.language,
+                        Intl.DateTimeFormat().resolvedOptions().timeZone,
+                        Intl.DateTimeFormat(undefined, {timeZone: timezone}).resolvedOptions().timeZone,
+                    ]""",
+                    timezone,
                 )
             finally:
                 context.close()
@@ -116,7 +131,7 @@ def doctor():
 
     print("OK  Chrome запустился без окна")
     values_ok = True
-    for label, actual, expected in (("Язык", language, LOCALE), ("Часовой пояс", timezone, TIMEZONE)):
+    for label, actual, expected in (("Язык", language, LOCALE), ("Часовой пояс Chrome", browser_zone, expected_zone)):
         if actual == expected:
             print(f"OK  {label}: {actual}")
         else:
