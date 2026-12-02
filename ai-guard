@@ -6,12 +6,15 @@
 
 import argparse
 import fcntl
+import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 
 PROFILE = Path(__file__).resolve().parent / "profiles" / "chrome"
+LOCK_NAME = ".ai-guard.lock"
 LOCALE = "en-US"
 TIMEZONE = "America/New_York"
 WINDOW_SIZE = "1512,982"
@@ -27,11 +30,24 @@ def web_url(value):
     raise argparse.ArgumentTypeError("укажите полный адрес http:// или https://")
 
 
+def launch_chrome(playwright, profile, *, headless):
+    return playwright.chromium.launch_persistent_context(
+        profile,
+        channel="chrome",
+        headless=headless,
+        chromium_sandbox=True,
+        locale=LOCALE,
+        timezone_id=TIMEZONE,
+        no_viewport=True,
+        args=[f"--window-size={WINDOW_SIZE}"],
+    )
+
+
 def open_browser(url):
     from playwright.sync_api import Error, sync_playwright
 
     PROFILE.mkdir(parents=True, exist_ok=True)
-    with (PROFILE / ".ai-guard.lock").open("a") as lock:
+    with (PROFILE / LOCK_NAME).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -39,16 +55,7 @@ def open_browser(url):
             return 1
 
         with sync_playwright() as playwright:
-            context = playwright.chromium.launch_persistent_context(
-                PROFILE,
-                channel="chrome",
-                headless=False,
-                chromium_sandbox=True,
-                locale=LOCALE,
-                timezone_id=TIMEZONE,
-                no_viewport=True,
-                args=[f"--window-size={WINDOW_SIZE}"],
-            )
+            context = launch_chrome(playwright, PROFILE, headless=False)
             with context.expect_event("close", timeout=0):
                 if url:
                     page = context.pages[0] if context.pages else context.new_page()
@@ -60,15 +67,77 @@ def open_browser(url):
     return 0
 
 
+def check_profile():
+    parent = PROFILE
+    while not parent.exists() and not parent.is_symlink():
+        parent = parent.parent
+
+    if not parent.is_dir():
+        raise OSError(f"ожидалась папка: {parent}")
+    if not os.access(parent, os.R_OK | os.W_OK | os.X_OK):
+        raise OSError(f"нет полного доступа к папке: {parent}")
+
+    lock_path = PROFILE / LOCK_NAME
+    if lock_path.exists() or lock_path.is_symlink():
+        with lock_path.open("r+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "профиль сейчас открыт"
+
+    if (PROFILE / "Default" / "Preferences").is_file():
+        return "профиль доступен"
+    return "профиль будет создан при первом запуске"
+
+
+def doctor():
+    from playwright.sync_api import Error, sync_playwright
+
+    profile_ok = True
+    try:
+        print(f"OK  Профиль: {check_profile()} ({PROFILE})", flush=True)
+    except OSError as error:
+        print(f"FAIL  Профиль: {error}", flush=True)
+        profile_ok = False
+
+    try:
+        with TemporaryDirectory(prefix="ai-guard-doctor-") as profile, sync_playwright() as playwright:
+            context = launch_chrome(playwright, profile, headless=True)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                language, timezone = page.evaluate(
+                    "() => [navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone]"
+                )
+            finally:
+                context.close()
+    except (Error, OSError) as error:
+        print(f"FAIL  Проверка Chrome: {str(error).splitlines()[0]}")
+        return 1
+
+    print("OK  Chrome запустился без окна")
+    values_ok = True
+    for label, actual, expected in (("Язык", language, LOCALE), ("Часовой пояс", timezone, TIMEZONE)):
+        if actual == expected:
+            print(f"OK  {label}: {actual}")
+        else:
+            print(f"FAIL  {label}: {actual}, ожидалось {expected}")
+            values_ok = False
+    return 0 if profile_ok and values_ok else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Открыть Chrome с одним постоянным профилем.")
-    parser.add_argument("command", choices=["browser"], help="создать или открыть профиль")
-    parser.add_argument("url", nargs="?", type=web_url, help="сайт для открытия")
+    commands = parser.add_subparsers(dest="command", required=True)
+    browser = commands.add_parser("browser", help="создать или открыть профиль")
+    browser.add_argument("url", nargs="?", type=web_url, help="сайт для открытия")
+    commands.add_parser("doctor", help="проверить Chrome, профиль, язык и часовой пояс")
     args = parser.parse_args()
 
     from playwright.sync_api import Error
 
     try:
+        if args.command == "doctor":
+            return doctor()
         return open_browser(args.url)
     except KeyboardInterrupt:
         return 130
